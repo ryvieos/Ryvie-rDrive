@@ -4,7 +4,7 @@ category:
   fr: Stockage
   en: Storage
 name: rDrive
-version: "0.0.7"
+version: "0.0.8"
 buildId: 30
 port: 3010
 sso: true

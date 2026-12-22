@@ -1,4 +1,9 @@
 import sharp from "sharp";
+
+// Types déduits des fonctions : sharp 0.35 n'expose plus son espace de noms
+// de types avec cet import (esModuleInterop).
+type SharpOutputInfo = Awaited<ReturnType<ReturnType<typeof sharp>["toFile"]>>;
+type SharpMetadata = Awaited<ReturnType<ReturnType<typeof sharp>["metadata"]>>;
 import { cleanFiles, getTmpFile } from "../../../../../utils/files";
 import { PreviewMessageQueueRequest, ThumbnailResult } from "../../../types";
 import { logger } from "../../../../../core/platform/framework/logger";
@@ -14,7 +19,7 @@ export async function generatePreview(
   const output: ThumbnailResult[] = [];
 
   for (const inputPath of inputPaths) {
-    let result: sharp.OutputInfo;
+    let result: SharpOutputInfo;
     const outputPath = getTmpFile();
     try {
       const inputMetadata = await sharp(inputPath).metadata();
@@ -42,7 +47,7 @@ export async function generatePreview(
 }
 
 function computeNewFormat(
-  inputMetadata: sharp.Metadata,
+  inputMetadata: SharpMetadata,
   options?: PreviewMessageQueueRequest["output"],
 ): { width: number; height: number } {
   const maxOutputWidth = options?.width || 600;

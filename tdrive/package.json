@@ -1,5 +1,5 @@
 {
-  "version": "0.0.7",
+  "version": "0.0.8",
   "dependencies": {
     "@dnd-kit/core": "^6.0.8",
     "react": "^18.2.0",

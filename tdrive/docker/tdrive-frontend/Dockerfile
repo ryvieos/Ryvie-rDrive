@@ -1,8 +1,8 @@
 # ---------- First stage: build frontend ----------
 FROM node:lts-alpine AS build
 
-# Activer pnpm via corepack
-RUN corepack enable && corepack prepare pnpm@9 --activate
+# Installer pnpm (corepack n'est plus fourni depuis Node 25)
+RUN npm install -g pnpm@9
 
 WORKDIR /tdrive-react
 
