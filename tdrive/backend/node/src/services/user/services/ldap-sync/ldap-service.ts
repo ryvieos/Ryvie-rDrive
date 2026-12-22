@@ -1,11 +1,33 @@
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { logger } from '../../../../core/platform/framework';
 import User from '../../entities/user';
 import CompanyUser from '../../entities/company_user';
 import { CompanyUserRole } from '../../web/types';
 
-const execAsync = promisify(exec);
+// execFile (et non exec) : les arguments sont passés tels quels au programme,
+// sans shell. Avant, l'email et le mot de passe saisis à la connexion étaient
+// insérés dans une commande shell : un mot de passe contenant `"; commande; "`
+// exécutait cette commande dans le conteneur, sans être authentifié.
+const execFileAsync = promisify(execFile);
+
+/** Échappe une valeur insérée dans un filtre LDAP (RFC 4515). */
+function escapeFilterValue(value: string): string {
+  return String(value).replace(/[\\*()\u0000]/g, (c) => '\\' + c.charCodeAt(0).toString(16).padStart(2, '0'));
+}
+
+/** Échappe une valeur insérée dans un DN (RFC 4514). */
+function escapeDNValue(value: string): string {
+  return String(value)
+    .replace(/[\\,+"<>;=]/g, (c) => '\\' + c)
+    .replace(/^[ #]/, (c) => '\\' + c)
+    .replace(/ $/, '\\ ');
+}
+
+/** Ligne LDIF sûre : la valeur est toujours encodée en base64 (`attr:: ...`). */
+function ldifLine(attribute: string, value: string | number): string {
+  return `${attribute}:: ${Buffer.from(String(value), 'utf8').toString('base64')}`;
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -45,7 +67,6 @@ export class LDAPSyncService {
   private validateConfig(): void {
     if (!this.config.bindPassword || this.config.bindPassword === 'adminpassword') {
       logger.warn('⚠️  LDAP_BIND_PASSWORD is not set or using default value. Please set LDAP_BIND_PASSWORD environment variable.');
-      logger.warn(`Current LDAP_BIND_PASSWORD from env: ${process.env.LDAP_BIND_PASSWORD || 'NOT SET'}`);
     }
     logger.info(`LDAP Configuration loaded:`);
     logger.info(`  - URL: ${this.config.url}`);
@@ -54,14 +75,13 @@ export class LDAPSyncService {
     logger.info(`  - Users DN: ${this.config.usersDN}`);
   }
 
-  private buildLDAPCommand(command: string, options: string[] = []): string {
-    const baseOptions = [
-      '-x',
-      `-H ${this.config.url}`,
-      `-D "${this.config.bindDN}"`,
-      `-w "${this.config.bindPassword}"`
-    ];
-    return `${command} ${baseOptions.concat(options).join(' ')}`;
+  /** Lance une commande OpenLDAP liée avec le compte de service, sans shell. */
+  private runLDAP(command: string, options: string[] = []) {
+    return execFileAsync(
+      command,
+      ['-x', '-H', this.config.url, '-D', this.config.bindDN, '-w', this.config.bindPassword, ...options],
+      { maxBuffer: 16 * 1024 * 1024 },
+    );
   }
 
   private async executeWithRetry<T>(operation: () => Promise<T>, operationName: string): Promise<T> {
@@ -81,7 +101,6 @@ export class LDAPSyncService {
         
         if (error.message?.includes('Invalid credentials') || error.message?.includes('authentication')) {
           logger.error(`❌ LDAP Authentication Error: Invalid credentials. Please verify LDAP_BIND_PASSWORD is correct.`);
-          logger.error(`Current LDAP_BIND_PASSWORD from env: ${process.env.LDAP_BIND_PASSWORD || 'NOT SET'}`);
           throw error;
         }
         
@@ -99,10 +118,10 @@ export class LDAPSyncService {
   async userExists(uid: string): Promise<boolean> {
     return this.executeWithRetry(async () => {
       try {
-        const userDN = `cn=${uid},${this.config.usersDN}`;
-        const command = this.buildLDAPCommand('ldapwhoami', [`-D "${userDN}"`]);
-        
-        await execAsync(command);
+        // Comportement d'origine conservé (le second -D remplaçait le premier) :
+        // tentative de connexion avec ce DN et le mot de passe du compte de service.
+        const userDN = `cn=${escapeDNValue(uid)},${this.config.usersDN}`;
+        await execFileAsync('ldapwhoami', ['-x', '-H', this.config.url, '-D', userDN, '-w', this.config.bindPassword]);
         logger.info(`LDAP user exists: ${uid}`);
         return true;
       } catch (error) {
@@ -119,33 +138,37 @@ export class LDAPSyncService {
         const gidNumber = uidNumber;
         
         const username = user.username_canonical || user.email_canonical?.split('@')[0] || 'user';
-        const userDN = `cn=${user.first_name || username},${this.config.usersDN}`;
-        
-        const ldifContent = `dn: ${userDN}
-objectClass: inetOrgPerson
-objectClass: posixAccount
-objectClass: shadowAccount
-cn: ${user.first_name || username}
-sn: ${user.last_name || username}
-uid: ${username}
-mail: ${user.email_canonical}
-employeeType: ${companyRole}
-userPassword: ${user.password || 'defaultpassword'}
-uidNumber: ${uidNumber}
-gidNumber: ${gidNumber}
-homeDirectory: /home/${username}
-`;
+        const userDN = `cn=${escapeDNValue(user.first_name || username)},${this.config.usersDN}`;
+
+        const ldifContent = [
+          ldifLine('dn', userDN),
+          'objectClass: inetOrgPerson',
+          'objectClass: posixAccount',
+          'objectClass: shadowAccount',
+          ldifLine('cn', user.first_name || username),
+          ldifLine('sn', user.last_name || username),
+          ldifLine('uid', username),
+          ldifLine('mail', user.email_canonical),
+          ldifLine('employeeType', companyRole),
+          ldifLine('userPassword', user.password || 'defaultpassword'),
+          ldifLine('uidNumber', uidNumber),
+          ldifLine('gidNumber', gidNumber),
+          ldifLine('homeDirectory', `/home/${username}`),
+          '',
+        ].join('\n');
 
         const fs = require('fs');
-        const tmpFile = `/tmp/user_${username}_${Date.now()}.ldif`;
-        fs.writeFileSync(tmpFile, ldifContent);
+        const os = require('os');
+        const path = require('path');
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ldap-'));
+        const tmpFile = path.join(tmpDir, 'user.ldif');
+        fs.writeFileSync(tmpFile, ldifContent, { mode: 0o600 });
 
         try {
-          const command = this.buildLDAPCommand('ldapadd', ['-f', tmpFile]);
-          await execAsync(command);
+          await this.runLDAP('ldapadd', ['-f', tmpFile]);
           logger.info(`LDAP user created: ${userDN}`);
         } finally {
-          fs.unlinkSync(tmpFile);
+          fs.rmSync(tmpDir, { recursive: true, force: true });
         }
       } catch (error) {
         logger.error('LDAP user creation failed:', error);
@@ -157,24 +180,28 @@ homeDirectory: /home/${username}
   async updateUserRole(uid: string, newRole: string): Promise<void> {
     return this.executeWithRetry(async () => {
       try {
-        const userDN = `cn=${uid},${this.config.usersDN}`;
-        
-        const ldifContent = `dn: ${userDN}
-changetype: modify
-replace: employeeType
-employeeType: ${newRole}
-`;
+        const userDN = `cn=${escapeDNValue(uid)},${this.config.usersDN}`;
+
+        const ldifContent = [
+          ldifLine('dn', userDN),
+          'changetype: modify',
+          'replace: employeeType',
+          ldifLine('employeeType', newRole),
+          '',
+        ].join('\n');
 
         const fs = require('fs');
-        const tmpFile = `/tmp/update_${uid}_${Date.now()}.ldif`;
-        fs.writeFileSync(tmpFile, ldifContent);
+        const os = require('os');
+        const path = require('path');
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ldap-'));
+        const tmpFile = path.join(tmpDir, 'update.ldif');
+        fs.writeFileSync(tmpFile, ldifContent, { mode: 0o600 });
 
         try {
-          const command = this.buildLDAPCommand('ldapmodify', ['-f', tmpFile]);
-          await execAsync(command);
+          await this.runLDAP('ldapmodify', ['-f', tmpFile]);
           logger.info(`LDAP user role updated: ${userDN} -> ${newRole}`);
         } finally {
-          fs.unlinkSync(tmpFile);
+          fs.rmSync(tmpDir, { recursive: true, force: true });
         }
       } catch (error) {
         logger.error('LDAP user role update failed:', error);
@@ -222,26 +249,30 @@ employeeType: ${newRole}
   async authenticateUser(email: string, password: string): Promise<boolean> {
     return this.executeWithRetry(async () => {
       try {
-        const searchCommand = this.buildLDAPCommand('ldapsearch', [
-          `-b "${this.config.usersDN}"`,
-          `"(&(objectClass=inetOrgPerson)(mail=${email}))"`,
-          'dn'
+        // Un mot de passe vide ferait un "bind anonyme" qui réussit toujours
+        if (!password) return false;
+
+        const { stdout } = await this.runLDAP('ldapsearch', [
+          '-LLL',
+          '-o', 'ldif-wrap=no',
+          '-b', this.config.usersDN,
+          `(&(objectClass=inetOrgPerson)(mail=${escapeFilterValue(email)}))`,
+          'dn',
         ]);
-        
-        const { stdout } = await execAsync(searchCommand);
-        
-        const dnMatch = stdout.match(/^dn:\s*(.+)$/m);
+
+        const dnMatch = stdout.match(/^dn(::?)\s*(.+)$/m);
         if (!dnMatch) {
           logger.info(`LDAP user not found: ${email}`);
           return false;
         }
-        
-        const userDN = dnMatch[1].trim();
+
+        const userDN =
+          dnMatch[1] === '::'
+            ? Buffer.from(dnMatch[2].trim(), 'base64').toString('utf8')
+            : dnMatch[2].trim();
         logger.debug(`Found LDAP DN for ${email}: ${userDN}`);
-        
-        const authCommand = `ldapwhoami -x -H ${this.config.url} -D "${userDN}" -w "${password}"`;
-        
-        await execAsync(authCommand);
+
+        await execFileAsync('ldapwhoami', ['-x', '-H', this.config.url, '-D', userDN, '-w', password]);
         logger.info(`LDAP authentication successful for user: ${email}`);
         return true;
       } catch (error) {
@@ -255,13 +286,12 @@ employeeType: ${newRole}
     return this.executeWithRetry(async () => {
       try {
         const username = email.split('@')[0];
-        const command = this.buildLDAPCommand('ldapsearch', [
-          `-b "${this.config.usersDN}"`,
-          `"(&(objectClass=inetOrgPerson)(mail=${email}))"`,
-          'cn'
+        const { stdout } = await this.runLDAP('ldapsearch', [
+          '-LLL',
+          '-b', this.config.usersDN,
+          `(&(objectClass=inetOrgPerson)(mail=${escapeFilterValue(email)}))`,
+          'cn',
         ]);
-        
-        const { stdout } = await execAsync(command);
         
         return stdout.includes('dn:');
       } catch (error) {
@@ -274,13 +304,12 @@ employeeType: ${newRole}
   private async getNextUidNumber(): Promise<number> {
     return this.executeWithRetry(async () => {
       try {
-        const command = this.buildLDAPCommand('ldapsearch', [
-          `-b "${this.config.usersDN}"`,
-          `"(objectClass=posixAccount)"`,
-          'uidNumber'
+        const { stdout } = await this.runLDAP('ldapsearch', [
+          '-LLL',
+          '-b', this.config.usersDN,
+          '(objectClass=posixAccount)',
+          'uidNumber',
         ]);
-        
-        const { stdout } = await execAsync(command);
         
         let maxUid = 1002;
         
