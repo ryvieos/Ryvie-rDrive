@@ -5,6 +5,7 @@ import { useCurrentUser } from '@features/users/hooks/use-current-user';
 import currentUserService from '@features/users/services/current-user-service';
 import AccountParameter from '@views/client/popup/UserParameter/UserParameter';
 import UsersList from '@views/client/popup/UsersList/UsersList';
+import NetworkDrive from '@views/client/popup/NetworkDrive/NetworkDrive';
 import Languages from '../../../features/global/services/languages-service';
 import ModalManagerDepreciated from '@deprecated/popupManager/popupManager';
 import FeatureTogglesService, {
@@ -56,6 +57,15 @@ export default (): JSX.Element => {
           icon: <Icon type="user" className="text-black dark:text-white" />,
           onClick: () => {
             ModalManagerDepreciated.open(<UsersList />, true, 'users_list');
+          },
+        },
+        {
+          type: 'menu',
+          className: 'account-menu',
+          text: 'Lecteur réseau',
+          icon: <Icon type="folder-network" className="text-black dark:text-white" />,
+          onClick: () => {
+            ModalManagerDepreciated.open(<NetworkDrive />, true, 'network_drive');
           },
         },
         {

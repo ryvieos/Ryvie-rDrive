@@ -170,6 +170,8 @@ services:
     ports:
       - 4000:4000
       - 9229:9229
+      # Lecteur réseau WebDAV (Windows / macOS), joignable via le VPN
+      - 4100:4100
     environment: *backend_env_vars
     extra_hosts:
       - "host.docker.internal:host-gateway"

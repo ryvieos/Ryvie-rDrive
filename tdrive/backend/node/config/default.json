@@ -280,6 +280,7 @@
     "applications",
     "applications-api",
     "tags",
-    "oauth-service"
+    "oauth-service",
+    "webdav"
   ]
 }

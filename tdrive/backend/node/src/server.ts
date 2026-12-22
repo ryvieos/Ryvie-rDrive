@@ -2,6 +2,7 @@ import * as Sentry from "@sentry/node";
 import { TdrivePlatform } from "./core/platform/platform";
 import config from "./core/config";
 import tdrive from "./tdrive";
+import { startWebDAVServer } from "./services/webdav/server";
 
 if (config.get("sentry.dsn")) {
   Sentry.init({
@@ -13,4 +14,4 @@ if (config.get("sentry.dsn")) {
 const launch = async (): Promise<TdrivePlatform> => tdrive.run(config.get("services"));
 
 // noinspection JSIgnoredPromiseFromCall
-launch();
+launch().then(() => startWebDAVServer());
