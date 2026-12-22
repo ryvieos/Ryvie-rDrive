@@ -127,7 +127,7 @@ services:
 
   node_create_user:
     container_name: app-rdrive-node-create-user
-    image: julescloud/rdrive-node-create-user:v0.1.1
+    image: julescloud/rdrive-node-create-user:v0.1.2
     env_file:
       - .env
     environment: &backend_env_vars
@@ -164,7 +164,7 @@ services:
   node:
     container_name: app-rdrive-node
     restart: unless-stopped
-    image: julescloud/rdrive-node:v0.1.2
+    image: julescloud/rdrive-node:v0.1.3
     env_file:
       - .env
     ports:
@@ -193,7 +193,7 @@ services:
       - ryvie-network
 
   frontend:
-    image: julescloud/rdrive-frontend:v0.1.3
+    image: julescloud/rdrive-frontend:v0.1.4
     container_name: app-rdrive-frontend
     environment:
       - DEV=production
